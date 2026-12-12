@@ -18,7 +18,7 @@ records only the Game view's picture and the game's own mix.
 
 ## Install
 
-The repository is private, so git on your machine needs access to it. In `Packages/manifest.json`:
+In `Packages/manifest.json`:
 
 ```json
 "com.ngoninteractive.recorder": "https://github.com/ngoninteractive/unity-recorder.git"
@@ -87,3 +87,7 @@ the end.
 - The recorded size is the Game view's render size when recording starts (rounded down to even numbers). If it
   changes during a recording, the picture is scaled into the first size.
 - Console lines start with `[N-GON Recorder]`.
+
+## License
+
+MIT. See [LICENSE.md](LICENSE.md).
