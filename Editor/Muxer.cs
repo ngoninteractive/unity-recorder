@@ -20,6 +20,10 @@ namespace Ngon.Recorder
         {
             public string Arguments;
             public string ListFile;
+
+            /// <summary>The joined file's length: its parts' video lengths added up.</summary>
+            public double Seconds;
+
             public readonly List<string> Warnings = new List<string>();
             public readonly List<string> Notes = new List<string>();
         }
@@ -49,13 +53,15 @@ namespace Ngon.Recorder
                 string video = Path.Combine(folder, segment.VideoFile).Replace('\\', '/');
                 list.Append("file '").Append(video.Replace("'", "'\\''")).Append("'\n");
                 list.Append("duration ").Append(Ffmpeg.Number(segment.Frames / (double)fps)).Append('\n');
+                plan.Seconds += segment.Frames / (double)fps;
             }
 
             plan.ListFile = Path.Combine(folder, "segments.ffconcat");
             File.WriteAllText(plan.ListFile, list.ToString());
 
             var args = new StringBuilder();
-            args.Append("-hide_banner -loglevel warning -nostats -y ");
+            // -progress reports how far the file is written, about every half second, on stdout.
+            args.Append("-hide_banner -loglevel warning -nostats -progress pipe:1 -y ");
             args.Append("-f concat -safe 0 -i ").Append(Ffmpeg.Quote(plan.ListFile)).Append(' ');
 
             var filter = new StringBuilder();

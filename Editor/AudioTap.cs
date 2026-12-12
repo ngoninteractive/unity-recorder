@@ -247,7 +247,7 @@ namespace Ngon.Recorder
             }
 
             outChannels = inChannels;
-            Volatile.Read(ref current)?.Push((float*)inBuffer.ToPointer(), (int)length, inChannels, idle);
+            Volatile.Read(ref current)?.Push((float*)inBuffer.ToPointer(), (int)length, inChannels, idle, Stopwatch.GetTimestamp());
             return RESULT.OK;
         }
     }
@@ -256,12 +256,14 @@ namespace Ngon.Recorder
     /// One part's sound: a single-producer, single-consumer ring the mixer thread fills and a thread of its own that
     /// drains it into a raw 32-bit float file. The ring always holds the part's channel count, whatever the mixer
     /// delivers, and stays level with the part's clock: the time between the clock starting and the mixer's first
-    /// block is filled with silence, and so is a stall in the mixer longer than <see cref="StallSeconds"/>.
+    /// block is filled with silence, and so is the time the mixer stood still (see <see cref="Padding"/>).
     /// </summary>
     internal sealed class SoundCapture
     {
         private const float RingSeconds = 4f;
-        private const double StallSeconds = 0.25;
+        private const double StallSeconds = 0.5;
+        private const double GapBlocks = 2.5;
+        private const int SettleBlocks = 8;
 
         private readonly float[] ring;
         private readonly int mask;
@@ -288,6 +290,10 @@ namespace Ngon.Recorder
         private long keptFrames;
         private long anchorKept;
         private long anchorTicks;
+        private long lastBlockTicks;
+        private long lastDeficit;
+        private long deficitBefore;
+        private int settleCountdown;
         private bool firstBlock;
 
         // The drain thread's own.
@@ -349,8 +355,11 @@ namespace Ngon.Recorder
             capturing = false;
         }
 
-        /// <summary>Called by the mixer thread with each block.</summary>
-        internal unsafe void Push(float* input, int length, int inChannels, bool idle)
+        /// <summary>
+        /// Called by the mixer thread with each block. <paramref name="timestamp"/> is the <see cref="Stopwatch"/> time
+        /// the block came at.
+        /// </summary>
+        internal unsafe void Push(float* input, int length, int inChannels, bool idle, long timestamp)
         {
             if (!capturing)
             {
@@ -378,10 +387,9 @@ namespace Ngon.Recorder
                 }
             }
 
-            long expected = anchorKept + (long)((Stopwatch.GetTimestamp() - anchorTicks) * framesPerTick);
-            long deficit = expected - keptFrames;
-            long pad = firstBlock ? deficit : deficit > stallFrames ? deficit - length : 0;
+            long pad = Padding(length, timestamp);
             firstBlock = false;
+            lastBlockTicks = timestamp;
             if (pad > 0)
             {
                 WriteSilence(pad * Channels);
@@ -391,6 +399,56 @@ namespace Ngon.Recorder
 
             WriteBlock(input, length, inChannels, idle);
             keptFrames += length;
+        }
+
+        /// <summary>
+        /// Frames of silence to put before a block. The deficit is how far the sound is behind the clock when a block
+        /// comes, after that block's own silence. The first block after the clock (re)started fills the whole deficit.
+        /// A block that comes more than <see cref="GapBlocks"/> blocks' time after the one before follows a stop in the
+        /// mixer (it calls into managed code here, so an Editor garbage collection stops it for as long). A stop drains
+        /// the audio device's buffer and the mixer then refills it in a quick burst, so the time lost for good is the
+        /// stop less the refill: the deficit from before the stop is kept, and <see cref="SettleBlocks"/> blocks later,
+        /// once the mixer has settled, what the deficit grew by since is filled, when that is more than a block. A stop
+        /// while one is settling starts the count again from the same deficit. While nothing is settling, a deficit over
+        /// <see cref="StallSeconds"/> is filled as a safety net. The slow drift of the audio device's clock against the
+        /// system's is left alone: saving fits each part's sound to its video.
+        /// </summary>
+        private long Padding(int length, long timestamp)
+        {
+            long expected = anchorKept + (long)((timestamp - anchorTicks) * framesPerTick);
+            long deficit = expected - keptFrames;
+            long pad = 0;
+            if (firstBlock)
+            {
+                settleCountdown = 0;
+                pad = deficit;
+            }
+            else if ((timestamp - lastBlockTicks) * framesPerTick > length * GapBlocks)
+            {
+                if (settleCountdown == 0)
+                {
+                    deficitBefore = lastDeficit;
+                }
+
+                settleCountdown = SettleBlocks;
+            }
+            else if (settleCountdown > 0)
+            {
+                settleCountdown--;
+                long lasting = deficit - deficitBefore;
+                if (settleCountdown == 0 && lasting > length)
+                {
+                    pad = lasting;
+                }
+            }
+            else if (deficit > stallFrames)
+            {
+                pad = deficit - length;
+            }
+
+            pad = Math.Max(0, pad);
+            lastDeficit = deficit - pad;
+            return pad;
         }
 
         private long Free(long write)

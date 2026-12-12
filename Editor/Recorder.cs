@@ -45,8 +45,12 @@ namespace Ngon.Recorder
         private const string PendingSavesKey = "NgonRecorder.PendingSaves";
         private const string LastSavedKey = "NgonRecorder.LastSaved";
         private const string WindowOpenKey = "NgonRecorder.WindowOpen";
+        private const string TaskName = "N-GON Recorder";
         private const double WindowCheckSeconds = 0.5;
         private const int QuitSaveTimeoutMs = 30 * 60 * 1000;
+
+        // Unity marks a background task as not responding after 5 seconds without a report.
+        private const double TaskReportSeconds = 1.0;
 
         private sealed class Recording
         {
@@ -70,6 +74,13 @@ namespace Ngon.Recorder
             public string Folder;
             public FfmpegProcess Process;
             public Muxer.Plan Plan;
+            public SaveProgress Tracker;
+
+            // The Background Tasks entry (-1 when none) and what it last showed.
+            public int TaskId = -1;
+            public float ShownFraction = -1f;
+            public bool ShownFinishing;
+            public double NextReport;
         }
 
         private static readonly List<SaveJob> Saves = new List<SaveJob>();
@@ -99,6 +110,7 @@ namespace Ngon.Recorder
             AssemblyReloadEvents.beforeAssemblyReload += OnBeforeAssemblyReload;
             EditorApplication.quitting += OnQuitting;
             EditorApplication.update += OnEditorUpdate;
+            RemoveLeftoverTasks();
             Restore();
         }
 
@@ -158,6 +170,26 @@ namespace Ngon.Recorder
         }
 
         internal static bool IsEditorPausedWhileRecording => IsRecording && !active.Open.Clock.IsRunning;
+
+        /// <summary>
+        /// The oldest save still running: its file's name, how much of it is written (0 to 1), and whether ffmpeg is
+        /// finishing the file, which has no measure. False when nothing is being saved.
+        /// </summary>
+        internal static bool TryGetSave(out string fileName, out float fraction, out bool finishing)
+        {
+            if (Saves.Count == 0)
+            {
+                fileName = null;
+                fraction = 0f;
+                finishing = false;
+                return false;
+            }
+
+            SaveJob job = Saves[0];
+            fileName = Path.GetFileName(job.Data.OutputPath);
+            job.Tracker.Read(out fraction, out finishing);
+            return true;
+        }
 
         /// <summary>Temporary folders of recordings that were never saved (the Editor went down while they were open).</summary>
         internal static IReadOnlyList<string> Unfinished
@@ -806,6 +838,7 @@ namespace Ngon.Recorder
                 Debug.LogError(LogPrefix + "ffmpeg was not found, so nothing was saved. The parts are kept in " + folder);
                 ReleaseFolder(folder);
                 RefreshUnfinished();
+                Notify("Saving failed");
                 return;
             }
 
@@ -818,6 +851,7 @@ namespace Ngon.Recorder
                 Debug.LogError(LogPrefix + "Could not prepare the save: " + e.Message + ". The parts are kept in " + folder);
                 ReleaseFolder(folder);
                 RefreshUnfinished();
+                Notify("Saving failed");
                 return;
             }
 
@@ -834,20 +868,22 @@ namespace Ngon.Recorder
                 Debug.LogWarning(LogPrefix + "Sound and video lengths differ, " + warning + ".");
             }
 
-            var job = new SaveJob { Data = data, Folder = folder, Plan = plan };
+            var job = new SaveJob { Data = data, Folder = folder, Plan = plan, Tracker = new SaveProgress(plan.Seconds) };
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(data.OutputPath) ?? ".");
-                job.Process = new FfmpegProcess(ffmpeg, plan.Arguments, false);
+                job.Process = new FfmpegProcess(ffmpeg, plan.Arguments, false, job.Tracker.OnLine);
             }
             catch (Exception e)
             {
                 Debug.LogError(LogPrefix + "Could not start ffmpeg to save: " + e.Message + ". The parts are kept in " + folder);
                 ReleaseFolder(folder);
                 RefreshUnfinished();
+                Notify("Saving failed");
                 return;
             }
 
+            job.TaskId = Progress.Start(TaskName, "Saving " + Path.GetFileName(data.OutputPath));
             Saves.Add(job);
             if (wait)
             {
@@ -859,29 +895,124 @@ namespace Ngon.Recorder
         private static void CompleteSave(SaveJob job)
         {
             Saves.Remove(job);
-            int? exit = job.Process.HasExited ? job.Process.WaitForExit(10000) : null;
-            string stderr = job.Process.StderrTail;
-            if (exit == null)
+            SessionData data = job.Data;
+            bool saved = false;
+            try
             {
-                job.Process.Kill();
+                int? exit = job.Process.HasExited ? job.Process.WaitForExit(10000) : null;
+                string stderr = job.Process.StderrTail;
+                if (exit == null)
+                {
+                    job.Process.Kill();
+                }
+
+                job.Process.Dispose();
+                if (exit == 0 && File.Exists(data.OutputPath) && new FileInfo(data.OutputPath).Length > 0)
+                {
+                    saved = true;
+                    Debug.Log(LogPrefix + SavedLine(data, job.Plan));
+                    DeleteFolderQuietly(job.Folder);
+                    SessionState.SetString(LastSavedKey, data.OutputPath);
+                    ReleaseFolder(job.Folder);
+                    RefreshUnfinished();
+                }
+                else
+                {
+                    Debug.LogError(LogPrefix + "Saving " + data.OutputPath + " failed (ffmpeg exit " + (exit?.ToString() ?? "none") + "). The parts are kept in " + job.Folder + StderrNote(stderr));
+                    ReleaseFolder(job.Folder);
+                    RefreshUnfinished();
+                }
+            }
+            finally
+            {
+                FinishTask(job, saved);
+                Notify(saved ? "Recording saved" : "Saving failed");
             }
 
-            job.Process.Dispose();
-            SessionData data = job.Data;
-            if (exit == 0 && File.Exists(data.OutputPath) && new FileInfo(data.OutputPath).Length > 0)
+            if (saved)
             {
-                Debug.Log(LogPrefix + SavedLine(data, job.Plan));
-                DeleteFolderQuietly(job.Folder);
-                SessionState.SetString(LastSavedKey, data.OutputPath);
-                ReleaseFolder(job.Folder);
-                RefreshUnfinished();
-                Saved?.Invoke(data.OutputPath);
+                try
+                {
+                    Saved?.Invoke(data.OutputPath);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                }
+            }
+        }
+
+        /// <summary>Shows a running save's progress in Unity's status bar and Background Tasks window.</summary>
+        private static void ReportTask(SaveJob job)
+        {
+            if (job.TaskId < 0)
+            {
+                return;
+            }
+
+            job.Tracker.Read(out float fraction, out bool finishing);
+            double now = EditorApplication.timeSinceStartup;
+            bool changed = finishing != job.ShownFinishing || Math.Abs(fraction - job.ShownFraction) >= 0.005f;
+            if (!changed && now < job.NextReport)
+            {
+                return;
+            }
+
+            if (!Progress.Exists(job.TaskId))
+            {
+                job.TaskId = -1;
+                return;
+            }
+
+            job.ShownFraction = fraction;
+            job.ShownFinishing = finishing;
+            job.NextReport = now + TaskReportSeconds;
+            string name = Path.GetFileName(job.Data.OutputPath);
+
+            // A progress of -1 shows the bar as indefinite: the last step reports nothing.
+            Progress.Report(job.TaskId, finishing ? -1f : fraction, "Saving " + name + (finishing ? ": finishing the file" : ": writing"));
+        }
+
+        private static void FinishTask(SaveJob job, bool saved)
+        {
+            int id = job.TaskId;
+            job.TaskId = -1;
+            if (id < 0 || !Progress.Exists(id))
+            {
+                return;
+            }
+
+            string name = Path.GetFileName(job.Data.OutputPath);
+            if (saved)
+            {
+                Progress.Report(id, 1f, "Saved " + name);
+                Progress.Finish(id, Progress.Status.Succeeded);
             }
             else
             {
-                Debug.LogError(LogPrefix + "Saving " + data.OutputPath + " failed (ffmpeg exit " + (exit?.ToString() ?? "none") + "). The parts are kept in " + job.Folder + StderrNote(stderr));
-                ReleaseFolder(job.Folder);
-                RefreshUnfinished();
+                Progress.SetDescription(id, "Saving " + name + " failed; the console says why");
+                Progress.Finish(id, Progress.Status.Failed);
+            }
+        }
+
+        // A save's task outlives a domain reload that went wrong before the save finished: it is dropped, and a save
+        // still pending starts again with a task of its own. Read by id, since the item list is filled in later.
+        private static void RemoveLeftoverTasks()
+        {
+            var leftover = new List<int>();
+            int count = Progress.GetCount();
+            for (int i = 0; i < count; i++)
+            {
+                int id = Progress.GetId(i);
+                if (Progress.GetStatus(id) == Progress.Status.Running && Progress.GetName(id) == TaskName)
+                {
+                    leftover.Add(id);
+                }
+            }
+
+            foreach (int id in leftover)
+            {
+                Progress.Remove(id);
             }
         }
 
@@ -1320,6 +1451,11 @@ namespace Ngon.Recorder
                 {
                     CompleteSave(Saves[i]);
                 }
+            }
+
+            foreach (SaveJob job in Saves)
+            {
+                ReportTask(job);
             }
 
             double now = EditorApplication.timeSinceStartup;

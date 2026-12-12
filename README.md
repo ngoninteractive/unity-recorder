@@ -24,13 +24,16 @@ In `Packages/manifest.json`:
 "com.ngoninteractive.recorder": "https://github.com/ngoninteractive/unity-recorder.git"
 ```
 
-Add `#v0.1.0` to the URL to pin a version.
+Add `#v0.1.1` to the URL to pin a version.
 
 ## Use
 
 1. Open **Window > N-GON Recorder**. The keys work only while this window is open (docked or floating; it does not
    need focus).
 2. Enter Play Mode and press **F8** to start recording. Press **F9** to stop. The file is saved in the background.
+   While it saves, the window shows the file's name and a progress bar, and so do Unity's status bar and Background
+   Tasks window (**Window > General > Progress**); the Game view says *Recording saved* when the file is ready, or
+   *Saving failed*, with the reason in the console.
 3. Pausing the Editor pauses the recording: no picture, no sound and no time are recorded until you unpause.
 
 The keys are shortcuts named `N-GON Recorder/Start Recording` and `N-GON Recorder/Stop Recording`, rebindable in

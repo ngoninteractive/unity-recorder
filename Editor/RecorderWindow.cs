@@ -15,9 +15,15 @@ namespace Ngon.Recorder
 #endif
     internal sealed class RecorderWindow : EditorWindow
     {
+        private const double SlideSeconds = 1.5;
+
+        private static readonly Color SlideColor = new Color(0.26f, 0.52f, 0.9f, 0.85f);
+
         private static GUIStyle stateStyle;
+        private static GUIStyle barTextStyle;
 
         private int unfinishedSeen = -1;
+        private RecorderState paintedState;
 
         [MenuItem("Window/N-GON Recorder")]
         private static void Open()
@@ -53,9 +59,11 @@ namespace Ngon.Recorder
         private void OnInspectorUpdate()
         {
             int version = Recorder.UnfinishedVersion;
-            if (Recorder.State != RecorderState.Idle || version != unfinishedSeen)
+            RecorderState state = Recorder.State;
+            if (state != RecorderState.Idle || state != paintedState || version != unfinishedSeen)
             {
                 unfinishedSeen = version;
+                paintedState = state;
                 Repaint();
             }
         }
@@ -72,6 +80,7 @@ namespace Ngon.Recorder
 
             EditorGUILayout.Space(4);
             EditorGUILayout.LabelField(StateText(state), stateStyle, GUILayout.Height(20));
+            DrawSave();
 
             using (new EditorGUILayout.HorizontalScope())
             {
@@ -178,6 +187,49 @@ namespace Ngon.Recorder
                     SettingsService.OpenUserPreferences(RecorderSettingsProvider.SettingsPath);
                 }
             }
+        }
+
+        // The file being saved and how far it is. A save can also run while the next recording does.
+        private static void DrawSave()
+        {
+            if (!Recorder.TryGetSave(out string fileName, out float fraction, out bool finishing))
+            {
+                return;
+            }
+
+            EditorGUILayout.LabelField(fileName, EditorStyles.miniLabel);
+            Rect bar = GUILayoutUtility.GetRect(0f, 20f, GUILayout.ExpandWidth(true));
+            if (finishing)
+            {
+                DrawSlidingBar(bar, "Finishing the file");
+            }
+            else
+            {
+                EditorGUI.ProgressBar(bar, fraction, "Writing " + Mathf.FloorToInt(fraction * 100f) + "%");
+            }
+
+            EditorGUILayout.Space(4);
+        }
+
+        // An indefinite bar, a block sliding across it: ffmpeg says nothing about how far its last step is.
+        private static void DrawSlidingBar(Rect rect, string text)
+        {
+            if (barTextStyle == null)
+            {
+                barTextStyle = new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleCenter };
+            }
+
+            EditorGUI.ProgressBar(rect, 0f, "");
+            float width = rect.width * 0.3f;
+            float phase = (float)(EditorApplication.timeSinceStartup % SlideSeconds / SlideSeconds);
+            float left = rect.x - width + (rect.width + width) * phase;
+            Rect block = Rect.MinMaxRect(Mathf.Max(rect.x + 1f, left), rect.y + 1f, Mathf.Min(rect.xMax - 1f, left + width), rect.yMax - 1f);
+            if (block.width > 0f)
+            {
+                EditorGUI.DrawRect(block, SlideColor);
+            }
+
+            GUI.Label(rect, text, barTextStyle);
         }
 
         private static string StateText(RecorderState state)

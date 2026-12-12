@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+- Saving shows its progress: a progress bar in the Recorder window with the file's name, and a task in Unity's status
+  bar and Background Tasks window, both following ffmpeg as it writes the file and then while it finishes it. The Game
+  view says *Recording saved* when the file is ready, or *Saving failed*.
+- Short stops in FMOD's mixer, such as an Editor garbage collection, are filled with silence just after they happen, so the
+  sound after them stays in time. Before, only stops longer than 250 ms were, and the rest was put right only when the
+  part was saved.
+
 ## 0.1.0
 
 - First version: records the Game view's picture in Play Mode and FMOD's mix into one MP4 with ffmpeg (NVENC, AMF,

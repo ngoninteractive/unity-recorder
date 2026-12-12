@@ -7,7 +7,8 @@ namespace Ngon.Recorder
 {
     /// <summary>
     /// One running ffmpeg. Its stderr is drained as it comes into a capped buffer: a full stderr pipe blocks ffmpeg, and
-    /// then whoever writes to its stdin.
+    /// then whoever writes to its stdin. Its stdout, when a handler is given, is handed to it line by line on a reader
+    /// thread.
     /// </summary>
     internal sealed class FfmpegProcess : IDisposable
     {
@@ -15,10 +16,12 @@ namespace Ngon.Recorder
 
         private readonly Process process;
         private readonly StringBuilder stderr = new StringBuilder();
+        private readonly Action<string> onOutput;
 
-        internal FfmpegProcess(string ffmpeg, string arguments, bool withStdin)
+        internal FfmpegProcess(string ffmpeg, string arguments, bool withStdin, Action<string> onOutput = null)
         {
             Arguments = arguments;
+            this.onOutput = onOutput;
             process = new Process
             {
                 StartInfo = new ProcessStartInfo(ffmpeg, arguments)
@@ -27,13 +30,23 @@ namespace Ngon.Recorder
                     CreateNoWindow = true,
                     RedirectStandardInput = withStdin,
                     RedirectStandardError = true,
-                    RedirectStandardOutput = false
+                    RedirectStandardOutput = onOutput != null
                 },
                 EnableRaisingEvents = false
             };
             process.ErrorDataReceived += OnStderr;
+            if (onOutput != null)
+            {
+                process.OutputDataReceived += OnStdout;
+            }
+
             process.Start();
             process.BeginErrorReadLine();
+            if (onOutput != null)
+            {
+                process.BeginOutputReadLine();
+            }
+
             if (withStdin)
             {
                 Input = process.StandardInput.BaseStream;
@@ -91,6 +104,23 @@ namespace Ngon.Recorder
             }
         }
 
+        private void OnStdout(object sender, DataReceivedEventArgs e)
+        {
+            if (e.Data == null)
+            {
+                return;
+            }
+
+            try
+            {
+                onOutput(e.Data);
+            }
+            catch (Exception)
+            {
+                // A line the handler cannot take is skipped; the reader thread must go on.
+            }
+        }
+
         /// <summary>Closes stdin, which tells ffmpeg the input has ended.</summary>
         internal void CloseInput()
         {
@@ -120,7 +150,7 @@ namespace Ngon.Recorder
                 return null;
             }
 
-            // The parameterless wait also waits for the stderr reader to reach the end.
+            // The parameterless wait also waits for the stderr and stdout readers to reach the end.
             process.WaitForExit();
             return process.ExitCode;
         }
