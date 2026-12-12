@@ -1,0 +1,17 @@
+{
+  "name": "com.ngoninteractive.recorder",
+  "displayName": "N-GON Recorder",
+  "version": "0.1.0",
+  "unity": "6000.0",
+  "description": "Records the Game view's picture in Play Mode and FMOD's sound into one MP4, started and stopped by keys.",
+  "author": {
+    "name": "N-GON Interactive"
+  },
+  "keywords": [
+    "recorder",
+    "capture",
+    "video",
+    "fmod",
+    "ffmpeg"
+  ]
+}

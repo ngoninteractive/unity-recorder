@@ -1,0 +1,25 @@
+{
+    "name": "Ngon.Recorder.Editor",
+    "rootNamespace": "Ngon.Recorder",
+    "references": [
+        "FMODUnity",
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "1.0.0",
+            "define": "NGON_RECORDER_INPUT_SYSTEM"
+        }
+    ],
+    "noEngineReferences": false
+}
